@@ -7,6 +7,8 @@ interface GeolocationState {
   latitude: number | null;
   longitude: number | null;
   error: string | null;
+  /** True while we have no fix yet and the browser has timed out at least once. */
+  waitingForFix: boolean;
 }
 
 export function useGeolocation(userId: Id<'users'> | null, intervalSeconds: number = 5) {
@@ -14,6 +16,7 @@ export function useGeolocation(userId: Id<'users'> | null, intervalSeconds: numb
     latitude: null,
     longitude: null,
     error: null,
+    waitingForFix: false,
   });
 
   const updateLocation = useMutation(api.myFunctions.updateLocation);
@@ -49,6 +52,7 @@ export function useGeolocation(userId: Id<'users'> | null, intervalSeconds: numb
         latitude: null,
         longitude: null,
         error: 'Geolocation is not supported by your browser',
+        waitingForFix: false,
       }));
       return;
     }
@@ -57,6 +61,10 @@ export function useGeolocation(userId: Id<'users'> | null, intervalSeconds: numb
     // Cache the most recent coords so a heartbeat timer can re-send them
     // even when watchPosition stops firing (common on stationary desktops).
     let lastCoords: { latitude: number; longitude: number } | null = null;
+    // A pending getCurrentPosition can't be cancelled, so callbacks check this
+    // to avoid setState / server writes after teardown.
+    let stopped = false;
+    let fallbackInFlight = false;
 
     const sendToServer = (latitude: number, longitude: number) => {
       lastSentAt = Date.now();
@@ -66,13 +74,17 @@ export function useGeolocation(userId: Id<'users'> | null, intervalSeconds: numb
     };
 
     const handleSuccess: PositionCallback = (position) => {
+      if (stopped) return;
       const { latitude, longitude } = position.coords;
       lastCoords = { latitude, longitude };
       // Returning `prev` when nothing changed lets React skip the re-render.
       setState((prev) =>
-        prev.latitude === latitude && prev.longitude === longitude && prev.error === null
+        prev.latitude === latitude &&
+        prev.longitude === longitude &&
+        prev.error === null &&
+        !prev.waitingForFix
           ? prev
-          : { latitude, longitude, error: null },
+          : { latitude, longitude, error: null, waitingForFix: false },
       );
 
       // Throttle server updates from watchPosition to roughly the desired
@@ -82,21 +94,52 @@ export function useGeolocation(userId: Id<'users'> | null, intervalSeconds: numb
       sendToServer(latitude, longitude);
     };
 
+    // One-shot read that accepts any cached position, however old. On desktops
+    // this often succeeds instantly when a fresh Wi-Fi/IP lookup is slow.
+    const tryCachedFix = () => {
+      if (fallbackInFlight) return;
+      fallbackInFlight = true;
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          fallbackInFlight = false;
+          handleSuccess(position);
+        },
+        (error) => {
+          fallbackInFlight = false;
+          // Timeouts here are expected; the watcher keeps trying regardless.
+          if (error.code !== error.TIMEOUT) handleError(error);
+        },
+        { enableHighAccuracy: false, maximumAge: Infinity, timeout: 60000 },
+      );
+    };
+
     const handleError: PositionErrorCallback = (error) => {
+      if (stopped) return;
+      if (error.code === error.TIMEOUT) {
+        // A timeout is transient: watchPosition keeps trying after reporting
+        // it. Don't surface it as an error — keep any fix we already have, or
+        // show a "still waiting" status and try a cached position meanwhile.
+        console.warn('[useGeolocation] geolocation timeout; still waiting for a fix');
+        if (lastCoords) return;
+        setState((prev) =>
+          prev.waitingForFix && prev.error === null ? prev : { ...prev, error: null, waitingForFix: true },
+        );
+        tryCachedFix();
+        return;
+      }
       const codeName =
         error.code === error.PERMISSION_DENIED
           ? 'Permission denied'
           : error.code === error.POSITION_UNAVAILABLE
             ? 'Position unavailable'
-            : error.code === error.TIMEOUT
-              ? 'Timeout expired (no GPS fix yet)'
-              : 'Unknown error';
+            : 'Unknown error';
       console.error('[useGeolocation] geolocation error', { code: error.code, message: error.message });
       // Keep previous coordinates if we already had a fix; only update the error.
       setState((prev) => ({
         latitude: prev.latitude,
         longitude: prev.longitude,
         error: `${codeName}${error.message ? `: ${error.message}` : ''}`,
+        waitingForFix: false,
       }));
     };
 
@@ -127,6 +170,7 @@ export function useGeolocation(userId: Id<'users'> | null, intervalSeconds: numb
     }, intervalSeconds * 1000);
 
     const teardown = () => {
+      stopped = true;
       navigator.geolocation.clearWatch(watchId);
       window.clearInterval(heartbeatId);
       startedRef.current = false;

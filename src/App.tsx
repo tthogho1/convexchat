@@ -81,7 +81,7 @@ function LiveMap({
       currentUserGroup: group ?? undefined,
     }) ?? EMPTY_LOCATIONS;
   // Sends our position every 5 seconds (throttled) and exposes live coords.
-  const { latitude, longitude, error: geoError } = useGeolocation(userId, 5);
+  const { latitude, longitude, error: geoError, waitingForFix } = useGeolocation(userId, 5);
 
   return (
     <>
@@ -93,6 +93,10 @@ function LiveMap({
             </span>
           ) : geoError ? (
             <span className="text-red-600 dark:text-red-400">Location error: {geoError}</span>
+          ) : waitingForFix ? (
+            <span className="text-amber-600 dark:text-amber-400">
+              Waiting for location… (this can take a while without GPS or Wi-Fi)
+            </span>
           ) : (
             <span>Requesting location access...</span>
           ),

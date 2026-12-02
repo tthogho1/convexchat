@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ComponentProps } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '../convex/_generated/api';
 import { Id } from '../convex/_generated/dataModel';
@@ -48,6 +49,68 @@ function beaconDeleteUser(userId: string): void {
   }
 }
 
+// Owns the locations subscription and the browser geolocation state, so
+// neither another user's position update nor our own GPS fix re-renders App
+// (header, Chat, Wikivoyage, VideoChat) — only the map subtree.
+//
+// Design note: Convex re-sends the whole group array whenever any member
+// moves (it has no delta protocol). Per-user delivery is possible — a
+// group-membership query plus one by_user location query per marker, so only
+// the mover's query re-runs — but we deliberately don't do it at the current
+// scale: each location is ~100–200 bytes, so even a few dozen members is only
+// a few KB per update, and the browser cost is already limited because the
+// memoized PersonMarker re-renders only the markers whose values changed.
+// Revisit if groups grow to hundreds of members and bandwidth becomes a
+// concern. (Caveats when doing so: build the membership list from data that
+// updateLocation doesn't write — users.lastSeen changes on every update — and
+// MeetingPinsLayer still needs all members' locations for distances.)
+function LiveMap({
+  userId,
+  group,
+  geoStatusSlot,
+  ...rest
+}: {
+  userId: Id<'users'>;
+  group: string | null;
+  // Header element the status text is portaled into (null until mounted).
+  geoStatusSlot: HTMLElement | null;
+} & Omit<ComponentProps<typeof MapView>, 'locations' | 'currentUserId' | 'liveLatitude' | 'liveLongitude'>) {
+  const locations =
+    useQuery(api.myFunctions.getLocationsForGroup, {
+      currentUserId: userId,
+      currentUserGroup: group ?? undefined,
+    }) ?? EMPTY_LOCATIONS;
+  // Sends our position every 5 seconds (throttled) and exposes live coords.
+  const { latitude, longitude, error: geoError } = useGeolocation(userId, 5);
+
+  return (
+    <>
+      {geoStatusSlot &&
+        createPortal(
+          latitude && longitude ? (
+            <span className="text-green-600 dark:text-green-400">
+              Location tracking active ({latitude.toFixed(4)}, {longitude.toFixed(4)})
+            </span>
+          ) : geoError ? (
+            <span className="text-red-600 dark:text-red-400">Location error: {geoError}</span>
+          ) : (
+            <span>Requesting location access...</span>
+          ),
+          geoStatusSlot,
+        )}
+      <MapView
+        locations={locations}
+        currentUserId={userId}
+        liveLatitude={latitude}
+        liveLongitude={longitude}
+        {...rest}
+      />
+    </>
+  );
+}
+
+const EMPTY_LOCATIONS: ComponentProps<typeof MapView>['locations'] = [];
+
 export default function App() {
   const [userId, setUserId] = useState<Id<'users'> | null>(null);
   const [username, setUsername] = useState<string | null>(null);
@@ -56,11 +119,6 @@ export default function App() {
 
   const createUser = useMutation(api.myFunctions.createUser);
   const deleteUser = useMutation(api.myFunctions.deleteUser);
-  const locations =
-    useQuery(api.myFunctions.getLocationsForGroup, {
-      currentUserId: userId ?? undefined,
-      currentUserGroup: group ?? undefined,
-    }) ?? [];
   const users = useQuery(api.myFunctions.getUsers, {}) ?? [];
   const pins =
     useQuery(api.myFunctions.getPinsForGroup, {
@@ -95,8 +153,8 @@ export default function App() {
     });
   };
 
-  // Use geolocation hook (updates every 5 seconds)
-  const { latitude, longitude, error: geoError } = useGeolocation(userId, 5);
+  // Header element that LiveMap portals the geolocation status into.
+  const [geoStatusSlot, setGeoStatusSlot] = useState<HTMLDivElement | null>(null);
 
   // When the tab/browser is closed (or the user navigates away), fire a
   // beacon to delete the user. `pagehide` is more reliable than
@@ -158,18 +216,8 @@ export default function App() {
                 </span>
               </div>
 
-              {/* Geolocation status */}
-              <div className="text-xs text-gray-500 dark:text-gray-400">
-                {latitude && longitude ? (
-                  <span className="text-green-600 dark:text-green-400">
-                    Location tracking active ({latitude.toFixed(4)}, {longitude.toFixed(4)})
-                  </span>
-                ) : geoError ? (
-                  <span className="text-red-600 dark:text-red-400">Location error: {geoError}</span>
-                ) : (
-                  <span>Requesting location access...</span>
-                )}
-              </div>
+              {/* Geolocation status (rendered by LiveMap via a portal) */}
+              <div ref={setGeoStatusSlot} className="text-xs text-gray-500 dark:text-gray-400" />
             </div>
             <div className="flex items-center gap-4">
               <span className="text-sm text-gray-700 dark:text-gray-300">
@@ -190,14 +238,7 @@ export default function App() {
 
         {/* Map */}
         <main className="flex-1 relative">
-          <MapView
-            locations={locations}
-            currentUserId={userId}
-            liveLatitude={latitude}
-            liveLongitude={longitude}
-            landmark={landmark}
-            pins={pins}
-          />
+          <LiveMap userId={userId} group={group} geoStatusSlot={geoStatusSlot} landmark={landmark} pins={pins} />
         </main>
 
         {/* Chat */}

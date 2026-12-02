@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
 import { LatLngExpression } from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -181,6 +181,42 @@ function RecenterButton({
   );
 }
 
+// One person's marker. Memoized on primitive props: Convex returns fresh
+// objects on every query update, so when one user moves only that user's
+// marker re-renders, and react-leaflet just calls `setLatLng` on it (the map
+// and the other markers are untouched).
+const PersonMarker = memo(function PersonMarker({
+  userId,
+  username,
+  latitude,
+  longitude,
+  timestamp,
+  isCurrentUser,
+}: {
+  userId: string;
+  username: string;
+  latitude: number;
+  longitude: number;
+  timestamp: number;
+  isCurrentUser: boolean;
+}) {
+  const position = useMemo<LatLngExpression>(() => [latitude, longitude], [latitude, longitude]);
+  const icon = createPersonIcon(isCurrentUser ? '#1f6feb' : colorForUserId(userId), isCurrentUser);
+  return (
+    <Marker position={position} icon={icon}>
+      <Popup>
+        <div className="text-center">
+          <strong className={isCurrentUser ? 'text-blue-600' : ''}>{username}</strong>
+          {isCurrentUser && <div className="text-sm text-blue-600">(You)</div>}
+          <div className="text-xs text-gray-500 mt-1">
+            {new Date(timestamp).toLocaleTimeString()}
+          </div>
+        </div>
+      </Popup>
+    </Marker>
+  );
+});
+
 // Renders the person markers, restricted to the current viewport.
 //
 // Bounds live as local state here (inside the Leaflet map instance) rather
@@ -212,26 +248,17 @@ function PersonMarkersLayer({
 
   return (
     <>
-      {visible.map((location) => {
-        const isCurrentUser = location.userId === currentUserId;
-        const markerColor = isCurrentUser ? '#1f6feb' : colorForUserId(location.userId);
-        const icon = createPersonIcon(markerColor, isCurrentUser);
-        return (
-          <Marker key={location._id} position={[location.latitude, location.longitude]} icon={icon}>
-            <Popup>
-              <div className="text-center">
-                <strong className={isCurrentUser ? 'text-blue-600' : ''}>
-                  {location.username}
-                </strong>
-                {isCurrentUser && <div className="text-sm text-blue-600">(You)</div>}
-                <div className="text-xs text-gray-500 mt-1">
-                  {new Date(location.timestamp).toLocaleTimeString()}
-                </div>
-              </div>
-            </Popup>
-          </Marker>
-        );
-      })}
+      {visible.map((location) => (
+        <PersonMarker
+          key={location._id}
+          userId={location.userId}
+          username={location.username}
+          latitude={location.latitude}
+          longitude={location.longitude}
+          timestamp={location.timestamp}
+          isCurrentUser={location.userId === currentUserId}
+        />
+      ))}
     </>
   );
 }

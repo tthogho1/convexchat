@@ -14,6 +14,9 @@ interface ChatProps {
 export function Chat({ userId, userGroup, onShowPlace }: ChatProps) {
   const [message, setMessage] = useState('');
   const [isExpanded, setIsExpanded] = useState(false);
+  // Timestamp of the newest message the user has seen. Updated when the chat
+  // is collapsed; anything newer from someone else counts as unread.
+  const [lastReadAt, setLastReadAt] = useState(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const users = useQuery(api.myFunctions.getUsers, {
@@ -24,6 +27,15 @@ export function Chat({ userId, userGroup, onShowPlace }: ChatProps) {
   const messages = useQuery(api.myFunctions.getMessages, { limit: 50, userId });
   const sendMessage = useMutation(api.myFunctions.sendMessage);
   const deleteReceived = useMutation(api.myFunctions.deleteReceivedMessages);
+
+  const latestTimestamp = messages?.[messages.length - 1]?.timestamp ?? 0;
+  const unreadCount =
+    messages?.filter((msg) => msg.userId !== userId && msg.timestamp > lastReadAt).length ?? 0;
+
+  const collapse = () => {
+    setLastReadAt((prev) => Math.max(prev, latestTimestamp));
+    setIsExpanded(false);
+  };
 
   // Auto-scroll to bottom when new messages arrive
   useEffect(() => {
@@ -50,8 +62,8 @@ export function Chat({ userId, userGroup, onShowPlace }: ChatProps) {
         className="fixed bottom-0 right-0 m-2 sm:m-4 w-14 h-14 rounded-full bg-blue-600 hover:bg-blue-700
                    text-white shadow-xl flex items-center justify-center transition-colors"
         style={{ zIndex: 9999 }}
-        title="Open chat"
-        aria-label="Open chat"
+        title={unreadCount > 0 ? `Open chat (${unreadCount} unread)` : 'Open chat'}
+        aria-label={unreadCount > 0 ? `Open chat, ${unreadCount} unread` : 'Open chat'}
       >
         {/* Chat bubble icon */}
         <svg
@@ -63,11 +75,11 @@ export function Chat({ userId, userGroup, onShowPlace }: ChatProps) {
         >
           <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z" />
         </svg>
-        {/* Unread/message count badge */}
-        {messages && messages.length > 0 && (
+        {/* Unread count badge */}
+        {unreadCount > 0 && (
           <span className="absolute -top-1 -right-1 text-xs bg-red-500 text-white min-w-5 h-5 px-1
                            rounded-full flex items-center justify-center">
-            {messages.length}
+            {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}
       </button>
@@ -86,7 +98,7 @@ export function Chat({ userId, userGroup, onShowPlace }: ChatProps) {
       <div
         className="flex items-center justify-between p-3 border-b-2 border-gray-200
                     dark:border-gray-700 cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700"
-        onClick={() => setIsExpanded(!isExpanded)}
+        onClick={collapse}
       >
         <div className="flex items-center gap-2">
           <div className="w-3 h-3 bg-green-500 rounded-full"></div>

@@ -173,6 +173,9 @@ export const getLocationsForGroup = query({
 });
 
 // Chat Messages
+// Keep in sync with the chat input's maxLength in src/components/Chat.tsx.
+const MESSAGE_MAX_LENGTH = 500;
+
 export const sendMessage = mutation({
   args: {
     userId: v.id('users'),
@@ -182,6 +185,11 @@ export const sendMessage = mutation({
     place: v.optional(placeValidator),
   },
   handler: async (ctx, args) => {
+    const text = args.text.trim();
+    if (!text) throw new Error('Message cannot be empty');
+    if (text.length > MESSAGE_MAX_LENGTH) {
+      throw new Error(`Message cannot exceed ${MESSAGE_MAX_LENGTH} characters`);
+    }
     const place = args.place ? normalizePlace(args.place) : undefined;
 
     // Get username
@@ -198,7 +206,7 @@ export const sendMessage = mutation({
     await ctx.db.insert('messages', {
       userId: args.userId,
       username: user.username,
-      text: args.text,
+      text,
       timestamp: Date.now(),
       receiverId: args.receiverId,
       group: messageGroup,
@@ -403,6 +411,12 @@ export const removePin = mutation({
 const LOCATION_STALE_MS = 5 * 60 * 1000; // 5 minutes
 const USER_STALE_MS = 10 * 60 * 1000; // 10 minutes
 const PIN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+// Messages of users reaped by the cron (rather than logging out) would
+// otherwise live forever. Matches PIN_TTL_MS so meeting-point announcements
+// disappear together with their pins.
+const MESSAGE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+// Bound the work a single cron run does; leftovers go on the next run.
+const MESSAGE_CLEANUP_BATCH = 500;
 export const cleanupOldLocationsAndUsers = internalMutation({
   args: {},
   handler: async (ctx) => {
@@ -441,6 +455,16 @@ export const cleanupOldLocationsAndUsers = internalMutation({
       }
     }
 
+    // 4) Expire old messages.
+    const messageCutoff = now - MESSAGE_TTL_MS;
+    const oldMessages = await ctx.db
+      .query('messages')
+      .withIndex('by_timestamp', (q) => q.lt('timestamp', messageCutoff))
+      .take(MESSAGE_CLEANUP_BATCH);
+    for (const msg of oldMessages) {
+      await ctx.db.delete(msg._id);
+    }
+
     return null;
   },
 });
@@ -472,12 +496,13 @@ export const deleteUser = mutation({
       await ctx.db.delete(msg._id);
     }
 
-    // Delete messages sent by this user (no dedicated index; scan and filter).
-    const allMessages = await ctx.db.query('messages').collect();
-    for (const msg of allMessages) {
-      if (msg.userId === args.userId) {
-        await ctx.db.delete(msg._id);
-      }
+    // Delete messages sent by this user.
+    const sent = await ctx.db
+      .query('messages')
+      .withIndex('by_user', (q) => q.eq('userId', args.userId))
+      .collect();
+    for (const msg of sent) {
+      await ctx.db.delete(msg._id);
     }
 
     // Finally, delete the user row itself. Use `get` first so a double-delete

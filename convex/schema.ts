@@ -41,7 +41,8 @@ export default defineSchema({
     expiresAt: v.optional(v.number()),
   })
     .index('by_timestamp', ['timestamp'])
-    .index('by_receiver', ['receiverId', 'timestamp']),
+    .index('by_receiver', ['receiverId', 'timestamp'])
+    .index('by_user', ['userId']),
 
   // Meeting points shared with everyone in the same group. Not tied to the
   // creator's lifetime (a pin should survive its creator logging out); the

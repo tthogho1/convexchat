@@ -1,0 +1,28 @@
+# fly.toml app configuration file generated for convexchat on 2026-05-16T22:07:29+09:00
+#
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+#
+
+app = 'convexchat'
+primary_region = 'nrt'
+
+[build]
+
+# Inlined into the bundle at build time. Points at the production Convex
+# deployment (deploy the backend with `npx convex deploy`). Not a secret.
+[build.args]
+  VITE_CONVEX_URL = "https://amiable-avocet-76.convex.cloud"
+
+[http_service]
+  internal_port = 80
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ['app']
+
+[[vm]]
+  memory = '256mb'
+  cpu_kind = 'shared'
+  cpus = 1
+  memory_mb = 256
